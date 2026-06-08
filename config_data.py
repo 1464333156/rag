@@ -24,6 +24,14 @@ separators =["\n\n","\n",".","!","?","。","！","？"," ",""]
 
 max_spliter_char_number= 1000  # 文本分割阈值
 
+# RAG检索优化配置
+parent_chunk_size = 2000          # 父块最大字符数
+parent_chunk_overlap = 200        # 父块重叠字符数
+hybrid_retrieval_k = 20           # 混合检索召回数量
+bm25_weight = 0.5                 # BM25在RRF融合中的权重
+rerank_top_k = 5                  # Rerank后保留数量
+rerank_model = "gte-rerank"       # DashScope Rerank模型名称
+
 # 多格式文档处理配置
 allowed_file_types = ["pdf", "docx", "pptx", "xlsx", "md", "txt", "png", "jpg", "jpeg", "bmp", "tiff"]
 ocr_min_text_length = 50          # PDF提取文字少于此值时触发OCR回退

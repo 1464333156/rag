@@ -289,3 +289,70 @@ class TestKnowledgeBaseService:
 
         result = service.upload_by_file(b"", "empty.txt")
         mock_instance.add_texts.assert_not_called()
+
+
+class TestEndToEnd:
+    @patch("knowledge_base.save_md5")
+    @patch("knowledge_base.check_md5")
+    @patch("knowledge_base.Chroma")
+    def test_full_pipeline_txt_file(self, mock_chroma, mock_check_md5, mock_save_md5):
+        from knowledge_base import KnowledgeBaseService
+
+        mock_check_md5.return_value = False
+
+        mock_instance = MagicMock()
+        mock_chroma.return_value = mock_instance
+
+        service = KnowledgeBaseService()
+        service.chroma = mock_instance
+
+        content = "第一章 概述。\n\n这是一段测试文本。它包含多个句子。" * 20
+        result = service.upload_by_file(content.encode("utf-8"), "document.txt")
+
+        assert "Success" in result
+        mock_instance.add_texts.assert_called_once()
+
+    @patch("knowledge_base.save_md5")
+    @patch("knowledge_base.check_md5")
+    @patch("knowledge_base.Chroma")
+    def test_full_pipeline_docx_with_table(self, mock_chroma, mock_check_md5, mock_save_md5):
+        from knowledge_base import KnowledgeBaseService
+
+        mock_check_md5.return_value = False
+
+        mock_instance = MagicMock()
+        mock_chroma.return_value = mock_instance
+
+        service = KnowledgeBaseService()
+        service.chroma = mock_instance
+
+        mock_elements = [
+            DocumentElement(type="Title", text="财务报表", page_number=1),
+            DocumentElement(
+                type="Table",
+                text="项目\t金额\n收入\t1000",
+                page_number=1,
+                metadata={
+                    "is_table": True,
+                    "text_as_html": (
+                        "<table><thead><tr><th>项目</th><th>金额</th></tr></thead>"
+                        "<tbody><tr><td>收入</td><td>1000</td></tr></tbody></table>"
+                    ),
+                },
+            ),
+        ]
+
+        with patch.object(service.parser, "_parse_with_unstructured") as mock_parse:
+            mock_parse.return_value = mock_elements
+
+            result = service.upload_by_file(b"PK fake docx file", "report.docx")
+
+        assert "Success" in result
+        mock_instance.add_texts.assert_called_once()
+
+        args, kwargs = mock_instance.add_texts.call_args
+        stored_metadatas = kwargs.get("metadatas") or (args[1] if len(args) > 1 else [])
+        assert len(stored_metadatas) >= 1
+        table_chunk = stored_metadatas[0]
+        assert table_chunk["chunk_type"] == "table"
+        assert table_chunk["source"] == "report.docx"

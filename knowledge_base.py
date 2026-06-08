@@ -179,6 +179,107 @@ class DocumentParser(object):
         return elements
 
 
+@dataclass
+class Chunk:
+    text: str
+    metadata: dict = field(default_factory=dict)
+
+
+class SmartChunker(object):
+    def __init__(self, max_chunk_size: int = 1000, chunk_overlap: int = 100):
+        self.max_chunk_size = max_chunk_size
+        self.chunk_overlap = chunk_overlap
+        self._splitter = RecursiveCharacterTextSplitter(
+            chunk_size=max_chunk_size,
+            chunk_overlap=chunk_overlap,
+            separators=config.separators,
+            length_function=len,
+        )
+
+    def chunk(self, elements: List[DocumentElement], source_filename: str) -> List[Chunk]:
+        chunks: List[Chunk] = []
+        pending_title: Optional[str] = None
+
+        for elem in elements:
+            text = (elem.text or "").strip()
+            if not text:
+                continue
+
+            if elem.type == "Table":
+                if pending_title:
+                    text = pending_title + "\n" + text
+                    pending_title = None
+
+                markdown_text = self._table_to_markdown(elem)
+                base_meta = {
+                    "chunk_type": "table",
+                    "page_number": elem.page_number,
+                    "source": source_filename,
+                }
+                chunks.append(Chunk(text=markdown_text, metadata=base_meta))
+                continue
+
+            if elem.type == "Title":
+                if len(text) >= 50:
+                    base_meta = {
+                        "chunk_type": "title",
+                        "page_number": elem.page_number,
+                        "source": source_filename,
+                    }
+                    chunks.append(Chunk(text=text, metadata=base_meta))
+                else:
+                    pending_title = text
+                continue
+
+            if pending_title:
+                text = pending_title + "\n" + text
+                pending_title = None
+
+            if len(text) > self.max_chunk_size:
+                split_texts = self._splitter.split_text(text)
+                for split_part in split_texts:
+                    chunks.append(Chunk(
+                        text=split_part,
+                        metadata={
+                            "chunk_type": "text",
+                            "page_number": elem.page_number,
+                            "source": source_filename,
+                        }
+                    ))
+            else:
+                chunks.append(Chunk(
+                    text=text,
+                    metadata={
+                        "chunk_type": "text",
+                        "page_number": elem.page_number,
+                        "source": source_filename,
+                    }
+                ))
+
+        if pending_title:
+            chunks.append(Chunk(
+                text=pending_title,
+                metadata={"chunk_type": "title", "page_number": 1, "source": source_filename},
+            ))
+
+        return chunks
+
+    def _table_to_markdown(self, elem: DocumentElement) -> str:
+        import pandas as pd
+        import io as _io
+
+        html = elem.metadata.get("text_as_html")
+        if html:
+            try:
+                dfs = pd.read_html(_io.StringIO(html))
+                if dfs:
+                    return dfs[0].to_markdown(index=False)
+            except Exception:
+                pass
+
+        return elem.text
+
+
 class KnowledgeBaseService(object):
     def __init__(self):
         # 如果文件夹不存在则创建，如果存在则跳过

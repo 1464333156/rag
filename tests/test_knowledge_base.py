@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import patch, MagicMock
-from knowledge_base import DocumentParser, DocumentElement
+from knowledge_base import DocumentParser, DocumentElement, SmartChunker, Chunk
 
 
 class TestDocumentParser:
@@ -130,3 +130,97 @@ class TestDocumentParser:
         parser = DocumentParser()
         elements = parser.parse(b"x" * (11 * 1024 * 1024), "huge.png")
         assert elements == []
+
+
+class TestSmartChunker:
+    def test_table_element_converts_to_markdown_and_stays_intact(self):
+        chunker = SmartChunker(max_chunk_size=1000)
+
+        table_html = (
+            "<table><thead><tr><th>Name</th><th>Qty</th></tr></thead>"
+            "<tbody><tr><td>A</td><td>10</td></tr><tr><td>B</td><td>20</td></tr></tbody></table>"
+        )
+        elem = DocumentElement(
+            type="Table",
+            text="Name\tQty\nA\t10\nB\t20",
+            page_number=1,
+            metadata={"is_table": True, "text_as_html": table_html},
+        )
+
+        chunks = chunker.chunk([elem], source_filename="data.xlsx")
+
+        assert len(chunks) == 1
+        assert chunks[0].metadata["chunk_type"] == "table"
+        assert "Name" in chunks[0].text
+        assert "Qty" in chunks[0].text
+        assert "10" in chunks[0].text
+        assert "20" in chunks[0].text
+
+    def test_title_short_merged_into_next_text(self):
+        chunker = SmartChunker(max_chunk_size=1000)
+        elements = [
+            DocumentElement(type="Title", text="Short title", page_number=1),
+            DocumentElement(type="NarrativeText", text="Content follows the title.", page_number=1),
+        ]
+
+        chunks = chunker.chunk(elements, source_filename="report.pdf")
+
+        assert len(chunks) == 1
+        assert "Short title" in chunks[0].text
+        assert "Content follows the title" in chunks[0].text
+
+    def test_long_title_becomes_standalone_chunk(self):
+        chunker = SmartChunker(max_chunk_size=1000)
+        long_title = "This is a very long title that exceeds fifty characters total" * 2
+        elements = [
+            DocumentElement(type="Title", text=long_title, page_number=1),
+        ]
+
+        chunks = chunker.chunk(elements, source_filename="report.pdf")
+
+        assert len(chunks) == 1
+        assert chunks[0].metadata["chunk_type"] == "title"
+
+    def test_text_oversized_gets_split(self):
+        chunker = SmartChunker(max_chunk_size=100)
+
+        long_text = "Each sentence is here. " * 20
+        elements = [
+            DocumentElement(type="NarrativeText", text=long_text, page_number=1),
+        ]
+
+        chunks = chunker.chunk(elements, source_filename="doc.txt")
+
+        assert len(chunks) > 1
+
+    def test_text_under_limit_not_split(self):
+        chunker = SmartChunker(max_chunk_size=1000)
+        elements = [
+            DocumentElement(type="NarrativeText", text="Short text.", page_number=1),
+        ]
+
+        chunks = chunker.chunk(elements, source_filename="doc.txt")
+
+        assert len(chunks) == 1
+        assert chunks[0].metadata["chunk_type"] == "text"
+
+    def test_page_number_preserved_in_metadata(self):
+        chunker = SmartChunker(max_chunk_size=1000)
+        elements = [
+            DocumentElement(type="NarrativeText", text="Page 3 content.", page_number=3),
+        ]
+
+        chunks = chunker.chunk(elements, source_filename="report.pdf")
+
+        assert chunks[0].metadata["page_number"] == 3
+
+    def test_source_in_all_chunk_metadata(self):
+        chunker = SmartChunker(max_chunk_size=100)
+        elements = [
+            DocumentElement(type="NarrativeText", text="X. " * 50, page_number=1),
+        ]
+
+        chunks = chunker.chunk(elements, source_filename="important.pdf")
+
+        for chunk in chunks:
+            assert chunk.metadata["source"] == "important.pdf"

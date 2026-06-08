@@ -523,7 +523,14 @@ class KnowledgeBaseService(object):
 
         self.chroma.add_texts(child_texts, metadatas=child_metadatas)
         save_md5(md5_hex)
+        self._refresh_bm25()
         return "[Success] 内容已经成功载入向量库"
+
+    def _refresh_bm25(self):
+        """刷新BM25索引，使新上传的文档可被关键词检索到"""
+        from vector_stores import VectorStoreService
+        vs = VectorStoreService(embedding=self.embedding_function)
+        vs._rebuild_bm25()
 
 
 if __name__ == '__main__':

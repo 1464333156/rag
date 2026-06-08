@@ -1,27 +1,33 @@
-from langchain_core.documents import Document
+from __future__ import annotations
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.runnables import RunnablePassthrough, RunnableWithMessageHistory, RunnableLambda
+from langchain_core.runnables import RunnablePassthrough, RunnableLambda
+from langchain_core.runnables.history import RunnableWithMessageHistory
 from file_history_store import get_history
 from vector_stores import VectorStoreService
 from langchain_community.embeddings import DashScopeEmbeddings
+from langchain_chroma import Chroma
 import config_data as config
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_community.chat_models.tongyi import ChatTongyi
-
-
-def print_prompt(prompt):
-    print("="*20)
-    print(prompt.to_string())
-    print("="*20)
-
-    return prompt
+from langchain_openai import ChatOpenAI
+from rerank_service import RerankService
 
 
 class RagService(object):
     def __init__(self):
 
         self.vector_service = VectorStoreService(
-            embedding=DashScopeEmbeddings(model=config.embedding_model_name)
+            embedding=DashScopeEmbeddings(
+                model=config.embedding_model_name,
+                dashscope_api_key=config.dashscope_api_key,
+            )
+        )
+
+        self.rerank_service = RerankService()
+
+        self.parent_chroma = Chroma(
+            collection_name=config.collection_name + "_parent",
+            embedding_function=self.vector_service.embedding,
+            persist_directory=config.persist_directory,
         )
 
         self.prompt_template = ChatPromptTemplate.from_messages(
@@ -34,46 +40,78 @@ class RagService(object):
             ]
         )
 
-        self.chat_model = ChatTongyi(model=config.chat_model_name)
+        self.chat_model = ChatOpenAI(
+            model=config.chat_model_name,
+            api_key=config.deepseek_api_key,
+            base_url=config.deepseek_base_url,
+            streaming=True,
+        )
 
         self.chain = self.__get_chain()
 
     def __get_chain(self):
-        """获取最终的执行链"""
+        hybrid_retriever = self.vector_service.get_hybrid_retriever()
 
-        retriever = self.vector_service.get_retriever()
-
-        def format_document(docs: list[Document]):
+        def retrieve_and_rerank(query: str):
+            docs = hybrid_retriever.invoke(query)
             if not docs:
+                return []
+            doc_texts = [d.page_content for d in docs]
+            reranked = self.rerank_service.rerank(query, doc_texts, top_n=config.rerank_top_k)
+            enriched = []
+            for item in reranked:
+                orig_doc = docs[item["index"]] if item["index"] < len(docs) else None
+                enriched.append({
+                    "text": item["text"],
+                    "relevance_score": item["relevance_score"],
+                    "metadata": orig_doc.metadata if orig_doc else {},
+                })
+            return enriched
+
+        def expand_to_parents(reranked_results):
+            if not reranked_results:
                 return "无相关参考资料"
 
-            formatted_str = ""
-            for doc in docs:
-                formatted_str += f"文档片段：{doc.page_content}\n文档元数据：{doc.metadata}\n\n"
+            seen_parent_ids = set()
+            parent_texts = []
 
-            return formatted_str
+            for item in reranked_results:
+                parent_id = item["metadata"].get("parent_id")
+                if parent_id and parent_id not in seen_parent_ids:
+                    seen_parent_ids.add(parent_id)
+                    results = self.parent_chroma.get(where={"parent_id": parent_id})
+                    docs = results.get("documents", []) if results else []
+                    for doc_text in docs:
+                        parent_texts.append(doc_text)
 
-        def format_for_retriever(value: dict)->str:
+            if not parent_texts:
+                return "\n\n".join(item["text"] for item in reranked_results)
 
-            return value["input"]
+            return "\n\n".join(parent_texts)
+
+        def retrieve_context(query: str):
+            reranked = retrieve_and_rerank(query)
+            return expand_to_parents(reranked)
 
         def format_for_prompt_template(value):
-            # {input, context, history}
             new_value = {}
             new_value["input"] = value["input"]["input"]
             new_value["context"] = value["context"]
             new_value["history"] = value["input"]["history"]
             return new_value
 
-
         chain = (
             {
                 "input": RunnablePassthrough(),
-                "context": RunnableLambda(format_for_retriever) | retriever | format_document
-            }| RunnableLambda(format_for_prompt_template) |self.prompt_template | print_prompt |self.chat_model | StrOutputParser()
+                "context": RunnableLambda(lambda x: retrieve_context(x["input"]))
+            }
+            | RunnableLambda(format_for_prompt_template)
+            | self.prompt_template
+            | self.chat_model
+            | StrOutputParser()
         )
 
-        conversation_chain = RunnableWithMessageHistory(       # 增强的链
+        conversation_chain = RunnableWithMessageHistory(
             chain,
             get_history,
             input_messages_key="input",
@@ -84,12 +122,10 @@ class RagService(object):
 
 
 if __name__ == '__main__':
-    # session id 配置
-    session_config ={
-        "configurable":{
-            "session_id":"user_001",
+    session_config = {
+        "configurable": {
+            "session_id": "user_001",
         }
     }
-    res = RagService().chain.invoke({"input":"我之前问了什么"},session_config)
+    res = RagService().chain.invoke({"input": "我之前问了什么"}, session_config)
     print(res)
-

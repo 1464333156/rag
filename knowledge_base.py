@@ -329,18 +329,33 @@ class Chunk:
 
 
 class SmartChunker(object):
-    def __init__(self, max_chunk_size: int = 1000, chunk_overlap: int = 100):
+    def __init__(self, max_chunk_size: int = 1000, chunk_overlap: int = 100,
+                 parent_chunk_size: int = 2000, parent_chunk_overlap: int = 200):
         self.max_chunk_size = max_chunk_size
         self.chunk_overlap = chunk_overlap
-        self._splitter = RecursiveCharacterTextSplitter(
+        self.parent_chunk_size = parent_chunk_size
+        self.parent_chunk_overlap = parent_chunk_overlap
+        self._child_splitter = RecursiveCharacterTextSplitter(
             chunk_size=max_chunk_size,
             chunk_overlap=chunk_overlap,
             separators=config.separators,
             length_function=len,
         )
+        self._parent_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=parent_chunk_size,
+            chunk_overlap=parent_chunk_overlap,
+            separators=config.separators,
+            length_function=len,
+        )
 
-    def chunk(self, elements: List[DocumentElement], source_filename: str) -> List[Chunk]:
-        chunks: List[Chunk] = []
+    def chunk(self, elements: List[DocumentElement], source_filename: str):
+        segments = self._build_segments(elements, source_filename)
+        parent_chunks = self._make_parents(segments, source_filename)
+        child_chunks = self._make_children(parent_chunks)
+        return parent_chunks, child_chunks
+
+    def _build_segments(self, elements: List[DocumentElement], source_filename: str):
+        segments: list = []
         pending_title: Optional[str] = None
 
         for elem in elements:
@@ -352,24 +367,21 @@ class SmartChunker(object):
                 if pending_title:
                     text = pending_title + "\n" + text
                     pending_title = None
-
                 markdown_text = self._table_to_markdown(elem)
-                base_meta = {
+                segments.append((markdown_text, {
                     "chunk_type": "table",
                     "page_number": elem.page_number,
                     "source": source_filename,
-                }
-                chunks.append(Chunk(text=markdown_text, metadata=base_meta))
+                }))
                 continue
 
             if elem.type == "Title":
                 if len(text) >= 50:
-                    base_meta = {
+                    segments.append((text, {
                         "chunk_type": "title",
                         "page_number": elem.page_number,
                         "source": source_filename,
-                    }
-                    chunks.append(Chunk(text=text, metadata=base_meta))
+                    }))
                 else:
                     pending_title = text
                 continue
@@ -378,34 +390,56 @@ class SmartChunker(object):
                 text = pending_title + "\n" + text
                 pending_title = None
 
-            if len(text) > self.max_chunk_size:
-                split_texts = self._splitter.split_text(text)
-                for split_part in split_texts:
-                    chunks.append(Chunk(
-                        text=split_part,
-                        metadata={
-                            "chunk_type": "text",
-                            "page_number": elem.page_number,
-                            "source": source_filename,
-                        }
-                    ))
-            else:
-                chunks.append(Chunk(
-                    text=text,
-                    metadata={
-                        "chunk_type": "text",
-                        "page_number": elem.page_number,
-                        "source": source_filename,
-                    }
-                ))
+            segments.append((text, {
+                "chunk_type": "text",
+                "page_number": elem.page_number,
+                "source": source_filename,
+            }))
 
         if pending_title:
-            chunks.append(Chunk(
-                text=pending_title,
-                metadata={"chunk_type": "title", "page_number": 1, "source": source_filename},
-            ))
+            segments.append((pending_title, {
+                "chunk_type": "title",
+                "page_number": 1,
+                "source": source_filename,
+            }))
 
-        return chunks
+        return segments
+
+    def _make_parents(self, segments, source_filename):
+        parent_chunks = []
+        for idx, (seg_text, seg_meta) in enumerate(segments):
+            parent_id = f"parent_{idx}"
+            base_meta = {"chunk_type": "parent", "source": source_filename, "parent_id": parent_id}
+            if "page_number" in seg_meta:
+                base_meta["page_number"] = seg_meta["page_number"]
+            if len(seg_text) > self.parent_chunk_size:
+                parts = self._parent_splitter.split_text(seg_text)
+                for part_idx, part in enumerate(parts):
+                    meta = dict(base_meta)
+                    meta["parent_id"] = f"{parent_id}_{part_idx}" if len(parts) > 1 else parent_id
+                    parent_chunks.append(Chunk(text=part, metadata=meta))
+            else:
+                parent_chunks.append(Chunk(text=seg_text, metadata=base_meta))
+        return parent_chunks
+
+    def _make_children(self, parent_chunks):
+        child_chunks = []
+        for parent in parent_chunks:
+            parent_id = parent.metadata["parent_id"]
+            child_meta = {
+                "chunk_type": "text",
+                "source": parent.metadata["source"],
+                "parent_id": parent_id,
+            }
+            if "page_number" in parent.metadata:
+                child_meta["page_number"] = parent.metadata["page_number"]
+            if len(parent.text) > self.max_chunk_size:
+                parts = self._child_splitter.split_text(parent.text)
+                for part in parts:
+                    child_chunks.append(Chunk(text=part, metadata=dict(child_meta)))
+            else:
+                child_chunks.append(Chunk(text=parent.text, metadata=dict(child_meta)))
+        return child_chunks
 
     def _table_to_markdown(self, elem: DocumentElement) -> str:
         import pandas as pd
@@ -427,18 +461,26 @@ class KnowledgeBaseService(object):
     def __init__(self):
         os.makedirs(config.persist_directory, exist_ok=True)
 
+        self.embedding_function = DashScopeEmbeddings(
+            model=config.embedding_model_name,
+            dashscope_api_key=config.dashscope_api_key,
+        )
         self.chroma = Chroma(
             collection_name=config.collection_name,
-            embedding_function=DashScopeEmbeddings(
-                model=config.embedding_model_name,
-                dashscope_api_key=config.dashscope_api_key,
-            ),
+            embedding_function=self.embedding_function,
+            persist_directory=config.persist_directory,
+        )
+        self.parent_chroma = Chroma(
+            collection_name=config.collection_name + "_parent",
+            embedding_function=self.embedding_function,
             persist_directory=config.persist_directory,
         )
         self.parser = DocumentParser()
         self.chunker = SmartChunker(
             max_chunk_size=config.max_spliter_char_number,
             chunk_overlap=config.chunk_overlap,
+            parent_chunk_size=config.parent_chunk_size,
+            parent_chunk_overlap=config.parent_chunk_overlap,
         )
 
     def upload_by_file(self, file_bytes: bytes, filename: str) -> str:
@@ -453,19 +495,33 @@ class KnowledgeBaseService(object):
         if not elements:
             return "[Error] 无法从文件中提取内容"
 
-        chunks = self.chunker.chunk(elements, source_filename=filename)
-        if not chunks:
+        parent_chunks, child_chunks = self.chunker.chunk(elements, source_filename=filename)
+        if not child_chunks:
             return "[Error] 未能从文件生成内容块"
 
-        chunk_texts = [c.text for c in chunks]
-        metadatas = []
-        for c in chunks:
-            meta = dict(c.metadata)
-            meta["create_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            meta["operator"] = "客户"
-            metadatas.append(meta)
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        self.chroma.add_texts(chunk_texts, metadatas=metadatas)
+        # 存储父块到 parent_chroma
+        if parent_chunks:
+            parent_texts = [c.text for c in parent_chunks]
+            parent_metadatas = []
+            for c in parent_chunks:
+                meta = dict(c.metadata)
+                meta["create_time"] = now_str
+                meta["operator"] = "客户"
+                parent_metadatas.append(meta)
+            self.parent_chroma.add_texts(parent_texts, metadatas=parent_metadatas)
+
+        # 存储子块到 chroma
+        child_texts = [c.text for c in child_chunks]
+        child_metadatas = []
+        for c in child_chunks:
+            meta = dict(c.metadata)
+            meta["create_time"] = now_str
+            meta["operator"] = "客户"
+            child_metadatas.append(meta)
+
+        self.chroma.add_texts(child_texts, metadatas=child_metadatas)
         save_md5(md5_hex)
         return "[Success] 内容已经成功载入向量库"
 

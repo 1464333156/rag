@@ -147,14 +147,15 @@ class TestSmartChunker:
             metadata={"is_table": True, "text_as_html": table_html},
         )
 
-        chunks = chunker.chunk([elem], source_filename="data.xlsx")
+        parent_chunks, child_chunks = chunker.chunk([elem], source_filename="data.xlsx")
 
-        assert len(chunks) == 1
-        assert chunks[0].metadata["chunk_type"] == "table"
-        assert "Name" in chunks[0].text
-        assert "Qty" in chunks[0].text
-        assert "10" in chunks[0].text
-        assert "20" in chunks[0].text
+        assert len(child_chunks) == 1
+        assert child_chunks[0].metadata["chunk_type"] == "text"
+        assert child_chunks[0].metadata["parent_id"] is not None
+        assert "Name" in child_chunks[0].text
+        assert "Qty" in child_chunks[0].text
+        assert "10" in child_chunks[0].text
+        assert "20" in child_chunks[0].text
 
     def test_title_short_merged_into_next_text(self):
         chunker = SmartChunker(max_chunk_size=1000)
@@ -163,11 +164,11 @@ class TestSmartChunker:
             DocumentElement(type="NarrativeText", text="Content follows the title.", page_number=1),
         ]
 
-        chunks = chunker.chunk(elements, source_filename="report.pdf")
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="report.pdf")
 
-        assert len(chunks) == 1
-        assert "Short title" in chunks[0].text
-        assert "Content follows the title" in chunks[0].text
+        assert len(child_chunks) == 1
+        assert "Short title" in child_chunks[0].text
+        assert "Content follows the title" in child_chunks[0].text
 
     def test_long_title_becomes_standalone_chunk(self):
         chunker = SmartChunker(max_chunk_size=1000)
@@ -176,10 +177,10 @@ class TestSmartChunker:
             DocumentElement(type="Title", text=long_title, page_number=1),
         ]
 
-        chunks = chunker.chunk(elements, source_filename="report.pdf")
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="report.pdf")
 
-        assert len(chunks) == 1
-        assert chunks[0].metadata["chunk_type"] == "title"
+        assert len(child_chunks) == 1
+        assert child_chunks[0].metadata["chunk_type"] == "text"
 
     def test_text_oversized_gets_split(self):
         chunker = SmartChunker(max_chunk_size=100)
@@ -189,9 +190,9 @@ class TestSmartChunker:
             DocumentElement(type="NarrativeText", text=long_text, page_number=1),
         ]
 
-        chunks = chunker.chunk(elements, source_filename="doc.txt")
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="doc.txt")
 
-        assert len(chunks) > 1
+        assert len(child_chunks) > 1
 
     def test_text_under_limit_not_split(self):
         chunker = SmartChunker(max_chunk_size=1000)
@@ -199,10 +200,10 @@ class TestSmartChunker:
             DocumentElement(type="NarrativeText", text="Short text.", page_number=1),
         ]
 
-        chunks = chunker.chunk(elements, source_filename="doc.txt")
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="doc.txt")
 
-        assert len(chunks) == 1
-        assert chunks[0].metadata["chunk_type"] == "text"
+        assert len(child_chunks) == 1
+        assert child_chunks[0].metadata["chunk_type"] == "text"
 
     def test_page_number_preserved_in_metadata(self):
         chunker = SmartChunker(max_chunk_size=1000)
@@ -210,9 +211,9 @@ class TestSmartChunker:
             DocumentElement(type="NarrativeText", text="Page 3 content.", page_number=3),
         ]
 
-        chunks = chunker.chunk(elements, source_filename="report.pdf")
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="report.pdf")
 
-        assert chunks[0].metadata["page_number"] == 3
+        assert child_chunks[0].metadata["page_number"] == 3
 
     def test_source_in_all_chunk_metadata(self):
         chunker = SmartChunker(max_chunk_size=100)
@@ -220,9 +221,9 @@ class TestSmartChunker:
             DocumentElement(type="NarrativeText", text="X. " * 50, page_number=1),
         ]
 
-        chunks = chunker.chunk(elements, source_filename="important.pdf")
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="important.pdf")
 
-        for chunk in chunks:
+        for chunk in child_chunks:
             assert chunk.metadata["source"] == "important.pdf"
 
 
@@ -235,19 +236,22 @@ class TestKnowledgeBaseService:
 
         mock_check_md5.return_value = False
 
-        mock_instance = MagicMock()
-        mock_chroma.return_value = mock_instance
+        mock_child = MagicMock()
+        mock_parent = MagicMock()
+        mock_chroma.side_effect = [mock_child, mock_parent]
 
         service = KnowledgeBaseService()
-        service.chroma = mock_instance
+        service.chroma = mock_child
+        service.parent_chroma = mock_parent
 
         txt_content = "Hello, this is a test document content."
         result = service.upload_by_file(txt_content.encode("utf-8"), "test.txt")
 
         assert "Success" in result
-        mock_instance.add_texts.assert_called_once()
+        mock_child.add_texts.assert_called_once()
+        mock_parent.add_texts.assert_called_once()
 
-        args, kwargs = mock_instance.add_texts.call_args
+        args, kwargs = mock_child.add_texts.call_args
         stored_metadatas = kwargs.get("metadatas") or (args[1] if len(args) > 1 else [])
         assert len(stored_metadatas) > 0
         assert stored_metadatas[0]["source"] == "test.txt"
@@ -263,11 +267,13 @@ class TestKnowledgeBaseService:
 
         mock_check_md5.side_effect = [False, True]
 
-        mock_instance = MagicMock()
-        mock_chroma.return_value = mock_instance
+        mock_child = MagicMock()
+        mock_parent = MagicMock()
+        mock_chroma.side_effect = [mock_child, mock_parent, mock_child, mock_parent]
 
         service = KnowledgeBaseService()
-        service.chroma = mock_instance
+        service.chroma = mock_child
+        service.parent_chroma = mock_parent
 
         content = b"duplicate content"
         result1 = service.upload_by_file(content, "file1.txt")
@@ -275,20 +281,22 @@ class TestKnowledgeBaseService:
 
         assert "Success" in result1
         assert "Repeat" in result2
-        assert mock_instance.add_texts.call_count == 1
+        assert mock_child.add_texts.call_count == 1
 
     @patch("knowledge_base.Chroma")
     def test_upload_by_file_empty_content(self, mock_chroma):
         from knowledge_base import KnowledgeBaseService
 
-        mock_instance = MagicMock()
-        mock_chroma.return_value = mock_instance
+        mock_child = MagicMock()
+        mock_parent = MagicMock()
+        mock_chroma.side_effect = [mock_child, mock_parent]
 
         service = KnowledgeBaseService()
-        service.chroma = mock_instance
+        service.chroma = mock_child
+        service.parent_chroma = mock_parent
 
         result = service.upload_by_file(b"", "empty.txt")
-        mock_instance.add_texts.assert_not_called()
+        mock_child.add_texts.assert_not_called()
 
 
 class TestEndToEnd:
@@ -300,17 +308,20 @@ class TestEndToEnd:
 
         mock_check_md5.return_value = False
 
-        mock_instance = MagicMock()
-        mock_chroma.return_value = mock_instance
+        mock_child = MagicMock()
+        mock_parent = MagicMock()
+        mock_chroma.side_effect = [mock_child, mock_parent]
 
         service = KnowledgeBaseService()
-        service.chroma = mock_instance
+        service.chroma = mock_child
+        service.parent_chroma = mock_parent
 
         content = "第一章 概述。\n\n这是一段测试文本。它包含多个句子。" * 20
         result = service.upload_by_file(content.encode("utf-8"), "document.txt")
 
         assert "Success" in result
-        mock_instance.add_texts.assert_called_once()
+        mock_child.add_texts.assert_called_once()
+        mock_parent.add_texts.assert_called_once()
 
     @patch("knowledge_base.save_md5")
     @patch("knowledge_base.check_md5")
@@ -320,11 +331,13 @@ class TestEndToEnd:
 
         mock_check_md5.return_value = False
 
-        mock_instance = MagicMock()
-        mock_chroma.return_value = mock_instance
+        mock_child = MagicMock()
+        mock_parent = MagicMock()
+        mock_chroma.side_effect = [mock_child, mock_parent]
 
         service = KnowledgeBaseService()
-        service.chroma = mock_instance
+        service.chroma = mock_child
+        service.parent_chroma = mock_parent
 
         mock_elements = [
             DocumentElement(type="Title", text="财务报表", page_number=1),
@@ -348,14 +361,104 @@ class TestEndToEnd:
             result = service.upload_by_file(b"PK fake docx file", "report.docx")
 
         assert "Success" in result
-        mock_instance.add_texts.assert_called_once()
+        mock_child.add_texts.assert_called_once()
+        mock_parent.add_texts.assert_called_once()
 
-        args, kwargs = mock_instance.add_texts.call_args
+        args, kwargs = mock_child.add_texts.call_args
         stored_metadatas = kwargs.get("metadatas") or (args[1] if len(args) > 1 else [])
         assert len(stored_metadatas) >= 1
-        table_chunk = stored_metadatas[0]
-        assert table_chunk["chunk_type"] == "table"
-        assert table_chunk["source"] == "report.docx"
+        assert stored_metadatas[0]["source"] == "report.docx"
+
+
+class TestParentChildChunking:
+    """Parent-Child Chunking tests."""
+
+    def test_chunk_returns_tuple_of_parent_and_child(self):
+        chunker = SmartChunker(
+            max_chunk_size=500, chunk_overlap=100,
+            parent_chunk_size=2000, parent_chunk_overlap=200
+        )
+        elements = [DocumentElement(type="NarrativeText", text="A" * 3000)]
+        result = chunker.chunk(elements, source_filename="test.txt")
+        assert isinstance(result, tuple), "chunk() should return a tuple"
+        assert len(result) == 2, "chunk() should return (parent_chunks, child_chunks)"
+        parent_chunks, child_chunks = result
+        assert len(parent_chunks) >= 1, "should have at least 1 parent chunk"
+        assert len(child_chunks) >= len(parent_chunks), "children should be >= parents"
+
+    def test_child_chunks_have_parent_id(self):
+        chunker = SmartChunker(
+            max_chunk_size=500, chunk_overlap=100,
+            parent_chunk_size=2000, parent_chunk_overlap=200
+        )
+        elements = [DocumentElement(type="NarrativeText", text="B" * 2500)]
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="test.txt")
+        for child in child_chunks:
+            assert "parent_id" in child.metadata, "each child must have parent_id"
+            parent_id = child.metadata["parent_id"]
+            matching_parents = [p for p in parent_chunks
+                                if p.metadata.get("parent_id") == parent_id]
+            assert len(matching_parents) == 1, f"child parent_id '{parent_id}' must match exactly 1 parent"
+
+    def test_parent_chunks_are_larger_than_children(self):
+        chunker = SmartChunker(
+            max_chunk_size=400, chunk_overlap=50,
+            parent_chunk_size=1500, parent_chunk_overlap=100
+        )
+        elements = [DocumentElement(type="NarrativeText", text="C" * 3000)]
+        parent_chunks, child_chunks = chunker.chunk(elements, source_filename="test.txt")
+        for child in child_chunks:
+            assert len(child.text) <= 600, f"child text should be small, got {len(child.text)}"
+        max_child_len = max(len(c.text) for c in child_chunks)
+        max_parent_len = max(len(p.text) for p in parent_chunks)
+        assert max_parent_len >= max_child_len, "parent chunks should be at least as large as children"
+
+
+class TestDualCollections:
+    """Parent + Child dual Chroma collection tests."""
+
+    def test_knowledge_base_has_two_collections(self, tmp_path, monkeypatch):
+        import config_data as config
+        monkeypatch.setattr(config, "persist_directory", str(tmp_path))
+        monkeypatch.setattr(config, "dashscope_api_key", "sk-test")
+        monkeypatch.setattr(config, "collection_name", "test_rag")
+        monkeypatch.setattr(config, "embedding_model_name", "text-embedding-v4")
+        from knowledge_base import KnowledgeBaseService
+        with patch("knowledge_base.Chroma") as mock_chroma:
+            mock_instance = MagicMock()
+            mock_instance._collection_name = "test_rag"
+            mock_chroma.side_effect = lambda **kwargs: MagicMock(
+                _collection_name=kwargs.get("collection_name", "")
+            )
+            service = KnowledgeBaseService()
+            assert service.chroma is not None
+            assert service.parent_chroma is not None
+
+    def test_upload_stores_parent_and_child_chunks(self, tmp_path, monkeypatch):
+        import config_data as config
+        monkeypatch.setattr(config, "persist_directory", str(tmp_path))
+        monkeypatch.setattr(config, "dashscope_api_key", "sk-test")
+        monkeypatch.setattr(config, "collection_name", "test_rag")
+        monkeypatch.setattr(config, "md5_path", str(tmp_path / "md5.txt"))
+        monkeypatch.setattr(config, "embedding_model_name", "text-embedding-v4")
+        from knowledge_base import KnowledgeBaseService
+        with patch("knowledge_base.Chroma") as mock_chroma, \
+             patch("knowledge_base.check_md5") as mock_check, \
+             patch("knowledge_base.save_md5"):
+            mock_check.return_value = False
+            child_instance = MagicMock()
+            parent_instance = MagicMock()
+            mock_chroma.side_effect = [child_instance, parent_instance]
+
+            service = KnowledgeBaseService()
+            service.chroma = child_instance
+            service.parent_chroma = parent_instance
+
+            text = "这是测试文档内容。" * 100
+            result = service.upload_by_file(text.encode("utf-8"), "test.txt")
+            assert "Success" in result
+            child_instance.add_texts.assert_called_once()
+            parent_instance.add_texts.assert_called_once()
 
 
 class TestRegression:

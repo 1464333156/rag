@@ -282,62 +282,52 @@ class SmartChunker(object):
 
 class KnowledgeBaseService(object):
     def __init__(self):
-        # 如果文件夹不存在则创建，如果存在则跳过
-        os.makedirs(config.persist_directory,exist_ok=True)
+        os.makedirs(config.persist_directory, exist_ok=True)
 
-        self.chroma=Chroma(          # 向量存储的示例 Chroma向量库对象
-            collection_name=config.collection_name,      #数据库表名
-            embedding_function=DashScopeEmbeddings(model="text-embedding-v4"),
-            persist_directory=config.persist_directory,   #数据库本地存储文件夹
-        )      # 向量存储的实例，Chroma向量库对象
-        self.spliter=RecursiveCharacterTextSplitter(  # 文本分割器的对象
-            chunk_size=config.chunk_size,             # 分割后的文本段最大长度
-            chunk_overlap=config.chunk_overlap,       # 连续文本段之间的字符重叠数量
-            separators=config.separators,             # 自然段落划分的符号
-            length_function=len,                      # 使用python自带的len函数做长度统计的依赖
-        )      # 文本分割器的对象
+        self.chroma = Chroma(
+            collection_name=config.collection_name,
+            embedding_function=DashScopeEmbeddings(
+                model=config.embedding_model_name,
+                dashscope_api_key=config.dashscope_api_key,
+            ),
+            persist_directory=config.persist_directory,
+        )
+        self.parser = DocumentParser()
+        self.chunker = SmartChunker(
+            max_chunk_size=config.max_spliter_char_number,
+            chunk_overlap=config.chunk_overlap,
+        )
 
-    def upload_by_str(self,data:str,filename):
-        """将传入的字符串，进行向量化，存入向量数据库中"""
-        # 先得到出传入的字符串的md5值
-        md5_hex=get_string_md5(data)
+    def upload_by_file(self, file_bytes: bytes, filename: str) -> str:
+        if not file_bytes:
+            return "[Error] 文件内容为空"
+
+        md5_hex = get_string_md5(file_bytes)
         if check_md5(md5_hex):
             return "[Repeat] 内容已存在知识库"
-        if len(data) > config.max_spliter_char_number:
-            knowledge_chunks:list[str]=self.spliter.split_text(data) # 类型统一，均用列表套字符串
-        else:
-            knowledge_chunks=[data]
 
-        metadata={
-            "source":filename,
-            #2026-3-8 15:43:30
-            "create_time":datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "operator":"客户",
-        }
+        elements = self.parser.parse(file_bytes, filename)
+        if not elements:
+            return "[Error] 无法从文件中提取内容"
 
-        self.chroma.add_texts(        # 内容加载到向量库中
-            # iterable-> list \tuple
-            knowledge_chunks,
-            metadata=[metadata for _ in knowledge_chunks],
+        chunks = self.chunker.chunk(elements, source_filename=filename)
+        if not chunks:
+            return "[Error] 未能从文件生成内容块"
 
-        )
+        chunk_texts = [c.text for c in chunks]
+        metadatas = []
+        for c in chunks:
+            meta = dict(c.metadata)
+            meta["create_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            meta["operator"] = "客户"
+            metadatas.append(meta)
+
+        self.chroma.add_texts(chunk_texts, metadatas=metadatas)
         save_md5(md5_hex)
-        return "[Success]内容已经成功载入向量库"
+        return "[Success] 内容已经成功载入向量库"
 
-if __name__ =='__main__':
-    # r1 = get_string_md5("周杰伦")
-    # r2 = get_string_md5("周杰伦")
-    # r3 = get_string_md5("周杰伦4")
-    # # 为什么用md5  哈希算法（散列函数）能把任意长度数据，算出一串32位16进制的字符串
-    # #优点： 快 简单 能做简单文件校验   ，缺点：  不能做安全加密   易于被破解，过时
-    # #SHA-256  SHA-512
-    #
-    # print(r1)
-    # print(r2)
-    # print(r3)
 
-    #save_md5("7a8941058aaf4df5147042ce104568da")
-    #print(check_md5("7a8941058aaf4df5147042ce104568da"))
-    service= KnowledgeBaseService()
-    r=service.upload_by_str("流星","testfile")
+if __name__ == '__main__':
+    service = KnowledgeBaseService()
+    r = service.upload_by_file("流星划过夜空".encode("utf-8"), "testfile.txt")
     print(r)

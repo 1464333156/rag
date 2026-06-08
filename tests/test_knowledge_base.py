@@ -224,3 +224,68 @@ class TestSmartChunker:
 
         for chunk in chunks:
             assert chunk.metadata["source"] == "important.pdf"
+
+
+class TestKnowledgeBaseService:
+    @patch("knowledge_base.check_md5")
+    @patch("knowledge_base.save_md5")
+    @patch("knowledge_base.Chroma")
+    def test_upload_by_file_parses_and_stores(self, mock_chroma, mock_save_md5, mock_check_md5):
+        from knowledge_base import KnowledgeBaseService
+
+        mock_check_md5.return_value = False
+
+        mock_instance = MagicMock()
+        mock_chroma.return_value = mock_instance
+
+        service = KnowledgeBaseService()
+        service.chroma = mock_instance
+
+        txt_content = "Hello, this is a test document content."
+        result = service.upload_by_file(txt_content.encode("utf-8"), "test.txt")
+
+        assert "Success" in result
+        mock_instance.add_texts.assert_called_once()
+
+        args, kwargs = mock_instance.add_texts.call_args
+        stored_metadatas = kwargs.get("metadatas") or (args[1] if len(args) > 1 else [])
+        assert len(stored_metadatas) > 0
+        assert stored_metadatas[0]["source"] == "test.txt"
+        assert "chunk_type" in stored_metadatas[0]
+        assert "create_time" in stored_metadatas[0]
+        assert stored_metadatas[0]["operator"] == "客户"
+
+    @patch("knowledge_base.save_md5")
+    @patch("knowledge_base.check_md5")
+    @patch("knowledge_base.Chroma")
+    def test_upload_by_file_dedup_same_md5(self, mock_chroma, mock_check_md5, mock_save_md5):
+        from knowledge_base import KnowledgeBaseService
+
+        mock_check_md5.side_effect = [False, True]
+
+        mock_instance = MagicMock()
+        mock_chroma.return_value = mock_instance
+
+        service = KnowledgeBaseService()
+        service.chroma = mock_instance
+
+        content = b"duplicate content"
+        result1 = service.upload_by_file(content, "file1.txt")
+        result2 = service.upload_by_file(content, "file2.txt")
+
+        assert "Success" in result1
+        assert "Repeat" in result2
+        assert mock_instance.add_texts.call_count == 1
+
+    @patch("knowledge_base.Chroma")
+    def test_upload_by_file_empty_content(self, mock_chroma):
+        from knowledge_base import KnowledgeBaseService
+
+        mock_instance = MagicMock()
+        mock_chroma.return_value = mock_instance
+
+        service = KnowledgeBaseService()
+        service.chroma = mock_instance
+
+        result = service.upload_by_file(b"", "empty.txt")
+        mock_instance.add_texts.assert_not_called()

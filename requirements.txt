@@ -70,3 +70,5 @@ pandas>=2.0.0
 pdf2image>=1.17.0
 # 阿里云OCR SDK（扫描件文字识别）
 alibabacloud_ocr_api20210707>=3.0.0
+# BM25关键词检索（混合检索必备）
+rank_bm25>=0.2.0

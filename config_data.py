@@ -1,4 +1,16 @@
 
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# HuggingFace 镜像
+if not os.getenv("HF_ENDPOINT"):
+    os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+
+# 禁用 Chroma 遥测
+os.environ["ANONYMIZED_TELEMETRY"] = "False"
+
 md5_path = "./md5.text"
 
 # Chroma
@@ -12,11 +24,26 @@ separators =["\n\n","\n",".","!","?","。","！","？"," ",""]
 
 max_spliter_char_number= 1000  # 文本分割阈值
 
+# 多格式文档处理配置
+allowed_file_types = ["pdf", "docx", "pptx", "xlsx", "md", "txt", "png", "jpg", "jpeg", "bmp", "tiff"]
+ocr_min_text_length = 50          # PDF提取文字少于此值时触发OCR回退
+ocr_max_file_size_mb = 10         # OCR处理的单文件最大体积(MB)
+
 # 相似度K值
 similarity_threshold =1     # 检索返回匹配的文档数量
 
-embedding_model_name="text-embedding-v4"
-chat_model_name="qwen3-max"
+# DeepSeek API
+deepseek_api_key = os.getenv("DEEPSEEK_API_KEY", "")
+deepseek_base_url = "https://api.deepseek.com"
+chat_model_name = "deepseek-chat"
+
+# DashScope Embedding API
+dashscope_api_key = os.getenv("DASHSCOPE_API_KEY", "")
+embedding_model_name = "text-embedding-v4"
+
+# 阿里云OCR配置
+alibabacloud_access_key_id = os.getenv("ALIBABA_CLOUD_ACCESS_KEY_ID", "")
+alibabacloud_access_key_secret = os.getenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "")
 
 #
 session_config = {

@@ -57,7 +57,8 @@ class DocumentElement:
 
 class DocumentParser(object):
     _IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "bmp", "tiff"}
-    _UNSTRUCTURED_EXTENSIONS = {"pdf", "docx", "pptx", "xlsx"}
+    _UNSTRUCTURED_EXTENSIONS = {"pdf"}
+    _NATIVE_OFFICE_EXTENSIONS = {"docx", "pptx", "xlsx"}
     _PLAIN_TEXT_EXTENSIONS = {"md", "txt"}
 
     def __init__(self):
@@ -80,10 +81,12 @@ class DocumentParser(object):
 
         if suffix in self._PLAIN_TEXT_EXTENSIONS:
             return self._parse_plain_text(file_bytes)
+        elif suffix in self._NATIVE_OFFICE_EXTENSIONS:
+            return self._parse_office_native(file_bytes, suffix)
         elif suffix in self._UNSTRUCTURED_EXTENSIONS:
             elements = self._parse_with_unstructured(file_bytes, suffix)
             total_text = "".join(e.text for e in elements).strip()
-            if len(total_text) < config.ocr_min_text_length and suffix == "pdf":
+            if len(total_text) < config.ocr_min_text_length:
                 return self._parse_scanned_pdf_fallback(file_bytes)
             return elements
         elif suffix in self._IMAGE_EXTENSIONS:
@@ -100,6 +103,146 @@ class DocumentParser(object):
         if not text.strip():
             return []
         return [DocumentElement(type="text", text=text)]
+
+    def _parse_office_native(self, file_bytes: bytes, suffix: str) -> List[DocumentElement]:
+        if suffix == "docx":
+            return self._parse_docx(file_bytes)
+        elif suffix == "pptx":
+            return self._parse_pptx(file_bytes)
+        elif suffix == "xlsx":
+            return self._parse_xlsx(file_bytes)
+        return []
+
+    def _parse_docx(self, file_bytes: bytes) -> List[DocumentElement]:
+        from docx import Document as DocxDocument
+
+        elements = []
+        doc = DocxDocument(io.BytesIO(file_bytes))
+
+        for para in doc.paragraphs:
+            text = para.text.strip()
+            if not text:
+                continue
+            elem_type = "Title" if para.style and para.style.name and "Heading" in para.style.name else "NarrativeText"
+            elements.append(DocumentElement(
+                type=elem_type,
+                text=text,
+                page_number=1,
+            ))
+
+        for table in doc.tables:
+            rows = []
+            for row in table.rows:
+                cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
+                rows.append("\t".join(cells))
+
+            if rows:
+                table_text = "\n".join(rows)
+                # Build simple HTML for Markdown conversion downstream
+                html_parts = ["<table>"]
+                if rows:
+                    html_parts.append("<thead><tr>" + "".join(f"<th>{c}</th>" for c in rows[0].split("\t")) + "</tr></thead>")
+                    html_parts.append("<tbody>")
+                    for row in rows[1:]:
+                        html_parts.append("<tr>" + "".join(f"<td>{c}</td>" for c in row.split("\t")) + "</tr>")
+                    html_parts.append("</tbody>")
+                html_parts.append("</table>")
+
+                elements.append(DocumentElement(
+                    type="Table",
+                    text=table_text,
+                    page_number=1,
+                    metadata={"is_table": True, "text_as_html": "".join(html_parts)},
+                ))
+
+        return elements
+
+    def _parse_pptx(self, file_bytes: bytes) -> List[DocumentElement]:
+        from pptx import Presentation
+
+        elements = []
+        prs = Presentation(io.BytesIO(file_bytes))
+
+        for slide_num, slide in enumerate(prs.slides, 1):
+            for shape in slide.shapes:
+                if shape.has_text_frame:
+                    for para in shape.text_frame.paragraphs:
+                        text = para.text.strip()
+                        if not text:
+                            continue
+                        elements.append(DocumentElement(
+                            type="NarrativeText",
+                            text=text,
+                            page_number=slide_num,
+                        ))
+
+                if shape.has_table:
+                    table = shape.table
+                    rows = []
+                    for row in table.rows:
+                        cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
+                        rows.append("\t".join(cells))
+
+                    if rows:
+                        table_text = "\n".join(rows)
+                        html_parts = ["<table>"]
+                        if rows:
+                            html_parts.append("<thead><tr>" + "".join(f"<th>{c}</th>" for c in rows[0].split("\t")) + "</tr></thead>")
+                            html_parts.append("<tbody>")
+                            for row in rows[1:]:
+                                html_parts.append("<tr>" + "".join(f"<td>{c}</td>" for c in row.split("\t")) + "</tr>")
+                            html_parts.append("</tbody>")
+                        html_parts.append("</table>")
+
+                        elements.append(DocumentElement(
+                            type="Table",
+                            text=table_text,
+                            page_number=slide_num,
+                            metadata={"is_table": True, "text_as_html": "".join(html_parts)},
+                        ))
+
+        return elements
+
+    def _parse_xlsx(self, file_bytes: bytes) -> List[DocumentElement]:
+        from openpyxl import load_workbook
+
+        elements = []
+        wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+
+        for sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            rows = list(ws.iter_rows(values_only=True))
+            if not rows:
+                continue
+
+            filtered_rows = []
+            for row in rows:
+                str_cells = [str(c) if c is not None else "" for c in row]
+                if any(c.strip() for c in str_cells):
+                    filtered_rows.append(str_cells)
+
+            if not filtered_rows:
+                continue
+
+            table_text = "\n".join("\t".join(r) for r in filtered_rows)
+            html_parts = ["<table>"]
+            if filtered_rows:
+                html_parts.append("<thead><tr>" + "".join(f"<th>{c}</th>" for c in filtered_rows[0]) + "</tr></thead>")
+                html_parts.append("<tbody>")
+                for row in filtered_rows[1:]:
+                    html_parts.append("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>")
+                html_parts.append("</tbody>")
+            html_parts.append("</table>")
+
+            elements.append(DocumentElement(
+                type="Table",
+                text=table_text,
+                page_number=1,
+                metadata={"is_table": True, "text_as_html": "".join(html_parts), "sheet_name": sheet_name},
+            ))
+
+        wb.close()
+        return elements
 
     def _parse_with_unstructured(self, file_bytes: bytes, suffix: str) -> List[DocumentElement]:
         from unstructured.partition.auto import partition

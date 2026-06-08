@@ -49,7 +49,7 @@ class TestDocumentParser:
             DocumentElement(type="NarrativeText", text="Word content.", page_number=1),
         ]
 
-        with patch.object(parser, "_parse_with_unstructured") as mock_method:
+        with patch.object(parser, "_parse_office_native") as mock_method:
             mock_method.return_value = mock_elements
             elements = parser.parse(b"PK fake docx", "contract.docx")
 
@@ -65,7 +65,7 @@ class TestDocumentParser:
             DocumentElement(type="NarrativeText", text="Bullet point"),
         ]
 
-        with patch.object(parser, "_parse_with_unstructured") as mock_method:
+        with patch.object(parser, "_parse_office_native") as mock_method:
             mock_method.return_value = mock_elements
             elements = parser.parse(b"PPTX binary", "slides.pptx")
 
@@ -78,7 +78,7 @@ class TestDocumentParser:
             DocumentElement(type="Table", text="A\tB\n1\t2", page_number=1),
         ]
 
-        with patch.object(parser, "_parse_with_unstructured") as mock_method:
+        with patch.object(parser, "_parse_office_native") as mock_method:
             mock_method.return_value = mock_elements
             elements = parser.parse(b"XLSX binary", "data.xlsx")
 
@@ -342,7 +342,7 @@ class TestEndToEnd:
             ),
         ]
 
-        with patch.object(service.parser, "_parse_with_unstructured") as mock_parse:
+        with patch.object(service.parser, "_parse_office_native") as mock_parse:
             mock_parse.return_value = mock_elements
 
             result = service.upload_by_file(b"PK fake docx file", "report.docx")
@@ -356,3 +356,25 @@ class TestEndToEnd:
         table_chunk = stored_metadatas[0]
         assert table_chunk["chunk_type"] == "table"
         assert table_chunk["source"] == "report.docx"
+
+
+class TestRegression:
+    """Regression tests that run through real code paths (no mocking of parsers)."""
+
+    def test_real_docx_parses_without_crash(self):
+        """Verify that .docx files parse via python-docx without segfault."""
+        import os
+        parser = DocumentParser()
+
+        docx_path = r"F:\cc\KnowledgeBase-RAG-LLM-System\assets\1.docx"
+        if not os.path.exists(docx_path):
+            pytest.skip("Test file not available")
+
+        with open(docx_path, "rb") as f:
+            file_bytes = f.read()
+
+        elements = parser.parse(file_bytes, "1.docx")
+        assert len(elements) > 0
+        for e in elements:
+            assert e.text is not None
+            assert e.type in ("NarrativeText", "Title", "Table")

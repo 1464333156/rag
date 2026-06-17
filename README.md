@@ -1,137 +1,235 @@
-# KnowledgeBase-RAG-LLM-System
+# 智服猫 — 电商智能客服 RAG 系统
 
- ## 基于 **Streamlit** 的本地知识库上传与**RAG**问答学习项目
-适合作为本地知识库问答与 RAG 检索增强的入门实践
-- 在网页端上传 `txt` 文件，自动切分后写入 Chroma 向量库
-- 在网页端以聊天形式提问，基于知识库内容进行检索增强回答（RAG） 
-- 支持 会话历史查看，流式思维链输出
-- 技术栈：Python / Streamlit / LangChain / Chroma / Embeddings / Qwen ChatModel
+基于 RAG（检索增强生成）的电商智能客服问答系统。支持 FAQ 文档检索与 OLIST 电商数据库实时 Text-to-SQL 查询，通过混合检索（向量语义 + BM25 关键词 + 动态权重 RRF 融合）+ Cross-Encoder 精排，结合 DeepSeek 大模型流式生成中文客服回答。提供 FastAPI REST API、Docker Compose 部署与 Streamlit 交互界面。
 
----
+## 核心架构
 
-## ✨ 功能一览
+用户提问后系统自动分流：
 
-### 1) 知识库更新服务（Upload）
-- Streamlit 页面上传文件，显示基本格式
-- 自动读取文本内容
-- 根据配置进行分段（RecursiveCharacterTextSplitter）
-- 写入 Chroma 向量库（本地持久化）
-- 使用 **MD5 去重**：相同内容不重复入库
+| 问题类型 | 路由目标 | 处理方式 |
+|----------|----------|----------|
+| FAQ / 政策咨询（"如何退货"） | Chroma 知识库 | 混合检索 → Rerank 精排 → Parent 上下文扩展 |
+| 数据统计查询（"总共有多少订单"） | MySQL OLIST 数据库 | LLM 生成 SQL → 执行 → 格式化为客服口语 |
 
-### 2) 智能客服（RAG Chat）
-- Streamlit Chat UI
-- 显示历史消息（session_state）
-- LangChain 链式调用：`Retrieval -> Prompt -> LLM -> Output`
-- 支持 **流式输出**
-- 支持 **消息历史文件存储**（FileChatMessageHistory）
+路由由 `QueryAnalyzer` 规则引擎完成（零 API 调用，毫秒级延迟）。查询自适应的动态权重 RRF 融合根据问句特征自动调整 BM25/向量权重（0.2~0.8）。文档采用 Parent-Child 双层分块：小块精确匹配，大块提供完整上下文。中文提问自动翻译后检索英文知识库。
 
-### 3) 效果预览（demo）
----
-<!-- 智能客服示例图 -->
-<div align="left">
-  <img src="./assets/chat_demo1.png" width="750" alt="智能客服聊天界面示例 1">
-</div>
+```
+用户提问
+    │
+    ▼
+┌─────────────────────────────────────────────┐
+│  FastAPI (api/app.py)                       │
+│  Request ID 注入 → CORS → 路由               │
+└──────────────────┬──────────────────────────┘
+                   │
+                   ▼
+┌─────────────────────────────────────────────┐
+│  RagService — 核心编排                       │
+│                                             │
+│  QueryAnalyzer 分类                          │
+│  ├── 数据查询 → SqlRetriever (Text-to-SQL)   │
+│  └── FAQ 查询 → DynamicHybridRetriever       │
+│       ├── Chroma 向量检索                     │
+│       ├── BM25 关键词检索                     │
+│       ├── 动态权重 RRF 融合                   │
+│       ├── Cross-Encoder 精排 (Top 5)          │
+│       └── Parent 上下文扩展                   │
+│                                             │
+│  Prompt 组装 → DeepSeek LLM 流式生成          │
+└─────────────────────────────────────────────┘
+```
 
-- 本地知识库预存了衣物尺码推荐表、材质维护、穿衣搭配等示例内容（data见assets）
-- 对标电商，可按个人需求替换为自己的业务文本
----
-<div align="left">
-  <img src="./assets/chat_demo2.png" width="750" alt="智能客服聊天界面示例 2">
-</div>
+## 项目结构
 
-- 支持结合历史消息进行连续问答
-
----
-
-
-## 🧩 项目结构
-
-```text
+```
 KnowledgeBase-RAG-LLM-System/
-├─ app_upload.py              # 知识库上传服务（Streamlit）
-├─ app_chat.py                # 智能客服问答（Streamlit）
-├─ knowledge_base.py          # 知识库处理：读取、切分、写库、去重
-├─ rag.py                     # RAG 链组装
-├─ vector_stores.py           # 向量库检索封装（持久化）
-├─ file_history_store.py      # 会话历史存储
-├─ config_data.py             # 模型、路径、chunk 等参数配置
-├─ requirements.txt           # 项目依赖（配置环境）
-└─ assets/                    # README 演示图片与示例素材文本所在
+├── api/
+│   └── app.py                       # FastAPI 入口（/health /upload /chat）
+├── src/
+│   ├── rag.py                       # RAG 核心服务：检索管线 + LLM 链组装
+│   ├── knowledge_base.py            # 文档解析、Parent-Child 分块、向量库写入
+│   ├── vector_stores.py             # Chroma 向量库 + BM25 混合检索 + 连接池
+│   ├── dynamic_weight_retriever.py  # 查询自适应动态权重 RRF 检索器
+│   ├── query_analyzer.py            # 查询分类 + 动态权重计算（规则引擎）
+│   ├── sql_retriever.py             # Text-to-SQL OLIST 数据库查询（连接池化）
+│   ├── rerank_service.py            # DashScope gte-rerank Cross-Encoder 精排
+│   ├── ocr_service.py               # 阿里云 OCR 扫描件识别
+│   ├── history.py                   # 会话历史（JSON 文件持久化）
+│   ├── config.py                    # 全局配置 + setup() 环境初始化
+│   ├── models.py                    # Pydantic 请求/响应模型
+│   ├── middleware.py                # 请求 ID 中间件（全链路追踪）
+│   └── logging_config.py            # Loguru 日志配置
+├── ui/
+│   ├── app.py                       # Streamlit 统一界面（聊天 + 上传，侧边栏导航）
+│   ├── chat.py                      # 独立聊天界面
+│   └── upload.py                    # 独立上传界面
+├── eval/
+│   └── retrieval.py                 # 检索评估框架（5 方案对比）
+├── scripts/
+│   ├── setup_bitext.py              # Bitext 客服数据集导入
+│   └── setup_olist.py               # OLIST 数据库初始化
+├── tests/
+│   ├── test_knowledge_base.py
+│   ├── test_vector_stores.py
+│   ├── test_dynamic_weight_retriever.py
+│   ├── test_query_analyzer.py
+│   ├── test_rerank_service.py
+│   └── test_ocr_service.py
+├── docker/
+│   ├── Dockerfile                   # 多阶段构建
+│   └── docker-compose.yml           # 双服务编排
+├── data/
+│   ├── chroma_db/                   # Chroma 向量库持久化
+│   └── md5.text                     # 已入库文件 MD5 去重记录
+├── .dockerignore
+├── .env.example                     # 环境变量模板
+└── requirements.txt
 ```
----
-## ✅ 环境准备
 
-### 1) 安装依赖
+## 快速开始
+
+### 前置条件
+
+- Python 3.8+
+- （可选）Docker
+- （可选）MySQL 8.0（如需 OLIST 数据查询功能）
+
+### 本地运行
+
 ```bash
+# 1. 安装依赖
 pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 2. 配置环境变量
+cp .env.example .env
+# 编辑 .env，至少填入：
+#   DEEPSEEK_API_KEY=sk-xxx        # DeepSeek 大模型（必填）
+#   DASHSCOPE_API_KEY=sk-xxx       # DashScope 嵌入 + Rerank（必填）
+
+# 3. 启动 API
+uvicorn api.app:app --host 0.0.0.0 --port 8000
+
+# 4. 启动 Streamlit（另开终端）
+streamlit run ui/app.py --server.port=8501
 ```
-- 终端运行，建议虚拟环境加载，清华镜像源加速
----
 
-## ⚙️ 配置说明
+服务地址：
 
-- config_data.py 中包含核心配置，根据实际需要，手动修改模型配置、chunk大小...
-- 默认嵌入器 text-embedding-v4 及 Qwen3-max
-- 注意，DashScope/通义千问相关的 API Key（例如 DASHSCOPE_API_KEY）需要在环境变量中先行配置
----
+| 界面 | 地址 |
+|------|------|
+| 统一界面（聊天 + 上传） | http://localhost:8501 |
+| API 文档 (Swagger) | http://localhost:8000/docs |
+| 健康检查 | http://localhost:8000/health |
 
-## 🚀 快速运行
-### 1) 启动知识库上传服务
+### Docker 部署
+
 ```bash
-streamlit run app_upload.py
-```
-- 打开页面后上传 .txt 文件后，即可写入本地向量库。
+cp .env.example .env
+# 编辑 .env 填入 API Key
 
-### 2) 启动智能客服（RAG Chat）
+docker compose -f docker/docker-compose.yml up -d --build
+```
+
+两个容器启动后：
+
+| 服务 | 端口 |
+|------|------|
+| FastAPI 后端 | 8000 |
+| Streamlit 界面 | 8501 |
+
+## API 接口
+
+### `GET /health`
+
+```json
+{"status": "ok", "version": "1.0.0", "store_status": "ready (13344 chunks)"}
+```
+
+### `POST /upload`
+
+上传文档文件（`multipart/form-data`），支持格式：`pdf` `docx` `pptx` `xlsx` `md` `txt` `png` `jpg` `jpeg` `bmp` `tiff`。
+
+```json
+{"status": "success", "message": "[Success] 文件已入库: 手册.pdf", "filename": "手册.pdf", "chunk_count": 150}
+```
+
+### `POST /chat`
+
+```json
+// 请求
+{"question": "总共有多少订单？", "session_id": "user-001"}
+
+// 响应
+{
+  "answer": "您好！目前平台订单总数是 99,441 笔。请问还有什么可以帮助您的？",
+  "sources": [{"text": "...", "relevance_score": 1.0, "chunk_id": null}],
+  "latency_ms": 3410.0
+}
+```
+
+## 环境变量
+
+| 变量 | 必填 | 默认值 | 说明 |
+|------|------|--------|------|
+| `DEEPSEEK_API_KEY` | 是 | — | DeepSeek API Key |
+| `DASHSCOPE_API_KEY` | 是 | — | DashScope 向量化 + Rerank |
+| `MYSQL_PASSWORD` | 否 | — | 不配则禁用 SQL 检索，退化为纯向量 RAG |
+| `MYSQL_HOST` | 否 | `localhost` | MySQL 地址 |
+| `MYSQL_PORT` | 否 | `3306` | MySQL 端口 |
+| `MYSQL_USER` | 否 | `root` | MySQL 用户 |
+| `MYSQL_DB` | 否 | `olist` | MySQL 数据库 |
+| `ALIBABA_CLOUD_ACCESS_KEY_ID` | 否 | — | OCR AccessKey（处理扫描件） |
+| `ALIBABA_CLOUD_ACCESS_KEY_SECRET` | 否 | — | OCR Secret |
+| `SERVER_HOST` | 否 | `0.0.0.0` | API 监听地址 |
+| `SERVER_PORT` | 否 | `8000` | API 端口 |
+| `LOG_LEVEL` | 否 | `INFO` | 日志级别 |
+
+## 检索参数（`src/config.py` 可调）
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `chunk_size` | 1000 | 子块字符数 |
+| `parent_chunk_size` | 2000 | 父块字符数 |
+| `hybrid_retrieval_k` | 20 | 混合检索各检索器召回数 |
+| `rerank_top_k` | 5 | Rerank 精排保留数 |
+| `dynamic_weight_enabled` | `True` | 启用查询自适应动态权重 |
+| `bm25_weight_min` / `bm25_weight_max` | 0.2 / 0.8 | 动态权重范围 |
+| `rrf_k` | 60 | RRF 融合平滑常数 |
+| `max_context_chars` | 3000 | 注入 LLM 的上下文上限 |
+
+## 检索评估
+
 ```bash
-streamlit run app_chat.py
+python eval/retrieval.py          # 控制台对比表
+python eval/retrieval.py --json   # JSON 输出
 ```
-- 输入问题后，会先检索知识库，再结合检索内容由模型综合回答
----
 
-## 🛠 常见问题
+对比 5 种方案：Vector / BM25 / Hybrid / Hybrid+Rerank / Hybrid+Rerank+Dynamic（动态权重）。
 
-### Q1：上传文件后，聊天问答仍然像“没有检索到资料”？
-#### 可能原因：
-- 上传服务和问答服务使用了不同的向量库持久化目录
-- `collection_name` 配置不一致
-- 上传文件后未正确写入本地数据目录
+## 常见问题
 
-### Q2：上传文件后，回答显示较慢或没有正常输出？
-#### 可能原因：
-- 文本切分参数或检索参数设置不合适，调整chunk、检索k...
-- 模型接口或网络请求响应较慢
-- 本地向量库未正确初始化
+**不配 MySQL 能运行吗？** 可以，系统自动退化为纯向量 RAG，FAQ 问答和文档上传完全正常。
 
-### Q3：项目运行报路径或配置错误怎么办？
-#### 建议优先检查：
-- `config_data.py` 中的模型配置、路径配置是否正确
-- 本地数据目录是否存在
-- API Key 是否已配置到环境变量
+**为什么中文提问能检索英文知识库？** 自动检测中文并通过 DeepSeek 翻译为英文后检索，最终回答强制中文输出。
 
----
-## ✨ 优化方向（仅供参考）
-- 增加深度Rerank，提升检索结果质量，比如langchain框架中提供的EGE rerank模块
-- 优化Streamlit页面交互与展示，Streamlit内置功能丰富，可按需丰富UI
-- 支持更多文件类型（多模态），如PDF / Markdown / Word，增加langchain插件即可轻松实现
-- 思维链 -> 思维树 ？
-- 单模型 -> 多模型 ？ 例如豆包的多层推理架构，多模型混合输出？
-- Chroma -> FAISS ?  这里采用轻量Chroma适合个人复现，FAISS的高效检索则适配企业
-- 待定...
-- 总之，这是一个基础但延展性很好的RAG项目,扩展升级 -> 企业级RAG -> 功能插件 -> Agent -> AI产品
+**Docker 中如何连接宿主机 MySQL？** compose 已配置 `MYSQL_HOST=host.docker.internal`，Docker Desktop 适用。
 
----
+**如何接入自己的数据库？** 修改 `src/sql_retriever.py` 中的 `OLIST_SCHEMA` 和 `SQL_FEW_SHOT`，调整 `src/query_analyzer.py` 的路由规则。
 
+## 技术栈
 
-## 📄 License
-
-- 本项目仅用于学习与交流，如需商用请自行补全安全、合规与授权相关内容。
----
-
-## 🙌 致谢
-
-- Black Horse
-- Streamlit
-- LangChain
-- Chroma / chromadb
-- Aliyun Bai / qwen
+| 层级 | 技术 |
+|------|------|
+| LLM | DeepSeek (deepseek-chat) |
+| 嵌入 | DashScope text-embedding-v4 |
+| Rerank | DashScope gte-rerank |
+| 向量库 | ChromaDB |
+| 关键词检索 | rank_bm25 (BM25Okapi) |
+| RAG 框架 | LangChain |
+| API | FastAPI + Uvicorn |
+| UI | Streamlit |
+| 文档解析 | Unstructured + python-docx + openpyxl + python-pptx + pdf2image |
+| OCR | 阿里云 OCR |
+| 数据库 | PyMySQL + DBUtils 连接池 |
+| 日志 | Loguru |
+| 容器化 | Docker + Docker Compose |

@@ -4,7 +4,7 @@
 import os
 import io
 import tempfile
-import config_data as config
+import time
 import hashlib
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -13,7 +13,11 @@ from datetime import datetime
 from langchain_chroma import Chroma
 from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from ocr_service import AliyunOCRService
+from loguru import logger
+
+from src import config
+from src.vector_stores import VectorStoreService
+from src.ocr_service import AliyunOCRService
 
 def check_md5(md5_str:str):
     """检查传入的MD5字符串是否已经被处理过了
@@ -465,11 +469,7 @@ class KnowledgeBaseService(object):
             model=config.embedding_model_name,
             dashscope_api_key=config.dashscope_api_key,
         )
-        self.chroma = Chroma(
-            collection_name=config.collection_name,
-            embedding_function=self.embedding_function,
-            persist_directory=config.persist_directory,
-        )
+        self.vector_service = VectorStoreService(self.embedding_function)
         self.parent_chroma = Chroma(
             collection_name=config.collection_name + "_parent",
             embedding_function=self.embedding_function,
@@ -483,21 +483,46 @@ class KnowledgeBaseService(object):
             parent_chunk_overlap=config.parent_chunk_overlap,
         )
 
+    @property
+    def chroma(self):
+        """Backward-compatible access to the child Chroma vector store."""
+        return self.vector_service.vector_store
+
+    @staticmethod
+    def _batch_add_texts(chroma, texts: list, metadatas: list, batch_size: int = 10):
+        """分批调用 add_texts，兼容 DashScope 单次最多 10 条的限制。"""
+        for i in range(0, len(texts), batch_size):
+            batch_texts = texts[i:i + batch_size]
+            batch_metadatas = metadatas[i:i + batch_size]
+            chroma.add_texts(batch_texts, metadatas=batch_metadatas)
+
     def upload_by_file(self, file_bytes: bytes, filename: str) -> str:
         if not file_bytes:
             return "[Error] 文件内容为空"
+
+        t0 = time.perf_counter()
 
         md5_hex = get_string_md5(file_bytes)
         if check_md5(md5_hex):
             return "[Repeat] 内容已存在知识库"
 
+        t1 = time.perf_counter()
         elements = self.parser.parse(file_bytes, filename)
         if not elements:
             return "[Error] 无法从文件中提取内容"
+        logger.bind(stage="parse").debug(
+            f"file={filename}  elements={len(elements)}  "
+            f"t={time.perf_counter() - t1:.3f}s"
+        )
 
+        t2 = time.perf_counter()
         parent_chunks, child_chunks = self.chunker.chunk(elements, source_filename=filename)
         if not child_chunks:
             return "[Error] 未能从文件生成内容块"
+        logger.bind(stage="chunk").debug(
+            f"file={filename}  parents={len(parent_chunks)}  "
+            f"children={len(child_chunks)}  t={time.perf_counter() - t2:.3f}s"
+        )
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -510,7 +535,7 @@ class KnowledgeBaseService(object):
                 meta["create_time"] = now_str
                 meta["operator"] = "客户"
                 parent_metadatas.append(meta)
-            self.parent_chroma.add_texts(parent_texts, metadatas=parent_metadatas)
+            self._batch_add_texts(self.parent_chroma, parent_texts, parent_metadatas)
 
         # 存储子块到 chroma
         child_texts = [c.text for c in child_chunks]
@@ -521,16 +546,22 @@ class KnowledgeBaseService(object):
             meta["operator"] = "客户"
             child_metadatas.append(meta)
 
-        self.chroma.add_texts(child_texts, metadatas=child_metadatas)
-        save_md5(md5_hex)
-        self._refresh_bm25()
-        return "[Success] 内容已经成功载入向量库"
+        t3 = time.perf_counter()
+        self.vector_service.add_texts(child_texts, child_metadatas)
+        logger.bind(stage="embed").debug(
+            f"file={filename}  child_texts={len(child_texts)}  "
+            f"parent_texts={len(parent_texts) if parent_chunks else 0}  "
+            f"t={time.perf_counter() - t3:.3f}s"
+        )
 
-    def _refresh_bm25(self):
-        """刷新BM25索引，使新上传的文档可被关键词检索到"""
-        from vector_stores import VectorStoreService
-        vs = VectorStoreService(embedding=self.embedding_function)
-        vs._rebuild_bm25()
+        save_md5(md5_hex)
+
+        total_t = time.perf_counter() - t0
+        logger.bind(stage="upload_total").info(
+            f"file={filename}  chunks={len(child_texts)}  "
+            f"size_kb={len(file_bytes) / 1024:.1f}  t={total_t:.3f}s"
+        )
+        return "[Success] 内容已经成功载入向量库"
 
 
 if __name__ == '__main__':

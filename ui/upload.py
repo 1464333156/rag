@@ -2,19 +2,24 @@
 基于Streamlit完成WEB网页上传服务
 支持多格式文件：PDF、DOCX、PPTX、XLSX、MD、TXT、图片
 """
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import streamlit as st
 import time
 
+from src import config
+config.setup()
 
-from knowledge_base import KnowledgeBaseService
-import config_data
+from src.knowledge_base import KnowledgeBaseService
 
 
 st.title("知识库更新服务")
 
 uploader_file = st.file_uploader(
     "请上传文件 (支持 PDF/DOCX/PPTX/XLSX/MD/TXT/图片)",
-    type=config_data.allowed_file_types,
+    type=config.allowed_file_types,
     accept_multiple_files=False,
 )
 

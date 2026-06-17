@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import List
 import dashscope
-import config_data as config
+from src import config
 
 
 class RerankService:

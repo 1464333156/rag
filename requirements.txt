@@ -11,6 +11,8 @@ langchain>=0.1.20,<0.2.0
 langchain-core>=0.1.52,<0.2.0
 # LangChain社区集成组件（通义千问大模型、嵌入模型封装）
 langchain-community>=0.0.38,<0.1.0
+# LangChain OpenAI 集成（DeepSeek 兼容 OpenAI API 调用）
+langchain-openai>=0.1.0,<0.2.0
 # LangChain与Chroma向量库的专用集成包
 langchain-chroma>=0.1.2
 # LangChain文本分割器独立包（RecursiveCharacterTextSplitter依赖）
@@ -59,6 +61,12 @@ anyio>=4.2.0
 # 结构化日志管理（调试、问题排查更方便）
 loguru>=0.7.2
 
+# ===================== Web API 框架 =====================
+# FastAPI REST API 框架
+fastapi>=0.110.0
+# ASGI 服务器（FastAPI 运行必备）
+uvicorn[standard]>=0.29.0
+
 # ===================== 多格式文档解析（文档处理升级） =====================
 # 核心多格式解析库 (PDF/DOCX/PPTX/XLSX/images)
 unstructured>=0.11.0,<0.12.0
@@ -72,3 +80,9 @@ pdf2image>=1.17.0
 alibabacloud_ocr_api20210707>=3.0.0
 # BM25关键词检索（混合检索必备）
 rank_bm25>=0.2.0
+# HuggingFace 数据集加载（Bitext 客服数据集导入等）
+datasets>=2.18.0
+# MySQL 数据库连接（OLIST 等关系数据导入）
+pymysql>=1.1.0
+# MySQL 连接池（线程安全，复用连接）
+DBUtils>=3.0.0
